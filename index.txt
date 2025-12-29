@@ -1,0 +1,122 @@
+#!/data/data/com.termux/files/usr/bin/bash
+
+export GIT_DISCOVERY_ACROSS_FILESYSTEM=1
+set -e
+
+echo "[INFO] Instalando dependências..."
+pkg update -y && pkg upgrade -y
+pkg install git gh python rsync -y
+pip install --upgrade git-filter-repo >/dev/null 2>&1 || true
+
+# ===============================
+# LOGIN GITHUB (SEM setup-git)
+# ===============================
+echo "[INFO] Verificando login no GitHub..."
+if ! gh auth status >/dev/null 2>&1; then
+  gh auth login
+fi
+
+TOKEN=$(gh auth token)
+if [ -z "$TOKEN" ]; then
+  echo "[ERRO] Token não encontrado"
+  exit 1
+fi
+
+WORKDIR="$HOME/GITHUB"
+SDCARD_DIR="/sdcard/GITHUB"
+
+# ===============================
+# COPIA DO SDCARD
+# ===============================
+if [ -d "$SDCARD_DIR" ]; then
+  echo "[INFO] Copiando arquivos do SDCard..."
+  mkdir -p "$WORKDIR"
+  rsync -a "$SDCARD_DIR/" "$WORKDIR/"
+fi
+
+cd "$WORKDIR" || exit 1
+
+# ===============================
+# GIT INIT / RECUPERAÇÃO
+# ===============================
+if [ -d ".git" ]; then
+  if ! git rev-parse --verify HEAD >/dev/null 2>&1; then
+    echo "[WARN] Git corrompido detectado. Recriando..."
+    rm -rf .git
+  fi
+fi
+
+if [ ! -d ".git" ]; then
+  git init
+fi
+
+git config --global --add safe.directory "$WORKDIR"
+git config --global user.name "Seu Nome"
+git config --global user.email "seuemail@example.com"
+
+# ===============================
+# LIMPEZA DE ARQUIVOS GRANDES
+# ===============================
+echo "[INFO] Removendo arquivos >25MB..."
+find . -type f -size +25M -delete || true
+
+# Só roda filter-repo se existir commit
+if git rev-parse --verify HEAD >/dev/null 2>&1 && command -v git-filter-repo >/dev/null 2>&1; then
+  echo "[INFO] Limpando histórico..."
+  git filter-repo --strip-blobs-bigger-than 25M >/dev/null 2>&1 || true
+fi
+
+# ===============================
+# SELEÇÃO DO REPOSITÓRIO
+# ===============================
+echo ""
+gh repo list --limit 20
+echo ""
+read -p "👉 usuario/repositorio: " REPO
+
+if [[ ! "$REPO" =~ .+/.+ ]]; then
+  echo "[ERRO] Formato inválido"
+  exit 1
+fi
+
+REPO_NAME="${REPO##*/}"
+if [[ "$REPO_NAME" == "node_modules" ]]; then
+  echo "[ERRO] Repositório 'node_modules' é proibido"
+  exit 1
+fi
+
+if ! gh repo view "$REPO" >/dev/null 2>&1; then
+  gh repo create "$REPO" --public
+fi
+
+git remote remove origin 2>/dev/null || true
+git remote add origin "https://$TOKEN@github.com/$REPO.git"
+
+# ===============================
+# COMMIT SEGURO
+# ===============================
+git add -A
+
+if ! git rev-parse --verify HEAD >/dev/null 2>&1; then
+  if [ -z "$(ls -A)" ]; then
+    echo "# Init" > README.md
+    git add README.md
+  fi
+  git commit -m "Commit inicial via Termux"
+else
+  if ! git diff-index --quiet HEAD --; then
+    git commit -m "Commit incremental via Termux"
+  else
+    echo "[INFO] Nenhuma alteração"
+  fi
+fi
+
+git branch -M main
+
+# ===============================
+# PUSH FINAL (SEM SENHA)
+# ===============================
+echo "[INFO] Enviando para o GitHub..."
+git push -u origin main --force
+
+echo "[OK] Upload concluído com sucesso!"
